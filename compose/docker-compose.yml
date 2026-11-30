@@ -36,6 +36,12 @@ services:
       # because nginx is pinned on the default network below.
       FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: ${FORGEJO_TRUSTED_PROXY:-172.28.0.10}
     volumes:
+      # The image declares VOLUME /data, so without a mount at that exact path
+      # every recreate drops a fresh anonymous 64-hex volume behind (measured
+      # 2026-11-30: five such orphans from this service alone). The named
+      # volume holds /data itself; the binds below still own the directories
+      # that carry state, so the named volume stays a thin skeleton.
+      - forgejo-data:/data
       - ${FORGEJO_DATA_ROOT}/forgejo/gitea:/data/gitea
       - ${FORGEJO_DATA_ROOT}/forgejo/git:/data/git
       # The SSH host identity. Forgejo writes ssh_host_*_key to /data/ssh and
@@ -427,6 +433,12 @@ services:
       otel-collector:
         condition: service_started
     volumes:
+      # The image declares VOLUME /app/data, so the two file binds below left
+      # the directory itself on a fresh anonymous volume per recreate
+      # (measured 2026-11-30: thirty such orphans at ~35 MB each, the bulk of
+      # the config.db-wal). A named volume at the directory path stops the
+      # leak; config.json stays read-only and config.db stays the seeded store.
+      - bifrost-data:/app/data
       # Governance config is file-seeded (git-tracked, read-only) AND carried
       # in the pre-seeded SQLite runtime store: source_of_truth stays
       # "config.json", but a file-only boot cannot carry governance (spike
@@ -601,6 +613,14 @@ services:
       resources:
         limits:
           memory: ${SECRETS_GUARD_MEM_LIMIT:-256M}
+
+volumes:
+  # Declared so the two services whose images ship a VOLUME at their data root
+  # reuse one volume instead of minting an anonymous one per recreate. Both are
+  # thin: the state-bearing paths are still bind mounts under COVE_DATA_ROOT
+  # and FORGEJO_DATA_ROOT.
+  forgejo-data:
+  bifrost-data:
 
 networks:
   # The project network gets a declared subnet so nginx's fixed address is
