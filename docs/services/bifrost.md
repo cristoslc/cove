@@ -168,6 +168,8 @@ so per ADR-008 ("aliases lead with the modality") its canonical alias is
 | `nonstreaming:text:standard` | **deprecated alias** — same chain as `nonstreaming:vision:standard` |
 | `vision:system1-classifier` | **decision tier, not a chat tier** — built-in `ollama` provider `clef` on Ollama Cloud (1 hop, no fallback; served on `POST /v1/decisions`) |
 
+Tier floors and the cost objective are defined in the 202604-workstation repo at `docs/design/Active/(DESIGN-002)-Model-Catalogue-Tier-Floor/(DESIGN-002)-Model-Catalogue-Tier-Floor.md`.
+
 ### The System One decision tier
 
 `vision:system1-classifier` is a **decision** tier: it answers typed questions
