@@ -327,7 +327,18 @@ reduction would produce. The non-streaming and single-hop tiers are untouched:
 non-streaming ignores the field, and a rule without fallbacks is never cut.
 
 Worst case per hop is now bounded at 25s for the two metered hops, with the
-last (streaming-only) backstop still running under its 120s provider timeout.
+last (streaming-only) backstop still running under its own provider ceiling.
+
+### The infinite backstop's own ceiling and queue
+
+`syn-infinite-backstop` is the last-resort hop, the one that serves prompts too
+large for any other tier, so it does not share the three chat providers' 120s
+request ceiling. It carries `default_request_timeout_in_seconds: 240` and an
+explicit `concurrency_and_buffer_size` of one worker with a ten-deep queue,
+which keeps a burst of very large streams from occupying the provider at once.
+Those were the live values on this host from 2026-11-30 but no source file
+declared them, so the repo and the host disagreed; the repo now carries both,
+and `test_infinite_backstop_ceiling_and_queue_are_declared` pins them.
 
 ### Where the change lands, and what reaches an existing host
 

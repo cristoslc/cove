@@ -505,6 +505,30 @@ class TestBifrostConfigValidation:
                 "subscription failover rule"
             )
 
+    def test_infinite_backstop_ceiling_and_queue_are_declared(self):
+        """The infinite backstop is the last-resort hop for prompts too large
+        for any other tier, so it carries a longer request ceiling than the
+        three chat providers and an explicit one-worker queue.
+
+        The deployed host ran 240 seconds and a 1/10 queue from 2026-11-30
+        while the repo still said 120 with no block. The repo won: a converge
+        seeds an existing `config.json` only on a data-root repair, so the
+        host kept values no source file declared, and a fresh install would
+        have come up with different behaviour from the host it replaced. Both
+        are now the declared values, so the next converge is a no-op here."""
+        providers = _provider_names(self.config)
+        backstop = providers["syn-infinite-backstop"]
+        assert backstop["network_config"]["default_request_timeout_in_seconds"] == 240
+        assert backstop["concurrency_and_buffer_size"] == {
+            "concurrency": 1,
+            "buffer_size": 10,
+        }
+        for name in ("syn-subscription", "ollama-cloud", "ollama"):
+            assert (
+                providers[name]["network_config"]["default_request_timeout_in_seconds"]
+                == 120
+            ), f"{name}: the 240-second ceiling is the backstop's, not a global default"
+
     def test_default_target_matches_ladder_head(self):
         rules = _rules(self.config)
         for tier, rule in rules.items():
