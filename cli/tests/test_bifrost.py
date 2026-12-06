@@ -74,7 +74,7 @@ EXPECTED_CHAINS = {
     ],
     "text:ultra-heavy": [
         "syn-subscription/hf:zai-org/GLM-5.3",
-        "ollama-cloud/glm-5.3",
+        "ollama-cloud/glm-5.4",
         "syn-infinite-backstop/infinite:small:vision",
     ],
     "vision:heavy": [
