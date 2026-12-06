@@ -56,7 +56,7 @@ BIFROST_PINNED_IMAGE = (
 EXPECTED_CHAINS = {
     "text:light": [
         "syn-subscription/hf:zai-org/GLM-4.7-Flash",
-        "ollama-cloud/gpt-oss:120b",
+        "ollama-cloud/beam",
         "syn-infinite-backstop/infinite:small:vision",
     ],
     # Standard tier: DeepSeek V4.1 Flash accepts image input, so per ADR-008
@@ -89,7 +89,7 @@ EXPECTED_CHAINS = {
     ],
     "nonstreaming:text:light": [
         "syn-subscription/hf:zai-org/GLM-4.7-Flash",
-        "ollama-cloud/gpt-oss:120b",
+        "ollama-cloud/beam",
     ],
     "nonstreaming:vision:standard": [
         "syn-subscription/hf:deepseek-ai/DeepSeek-V4.1-Flash",
@@ -528,6 +528,28 @@ class TestBifrostConfigValidation:
                 providers[name]["network_config"]["default_request_timeout_in_seconds"]
                 == 120
             ), f"{name}: the 240-second ceiling is the backstop's, not a global default"
+
+    def test_text_light_fallback_clears_the_tier_context_floor(self):
+        """The Light tier's floor is 196,608 tokens of context, text only,
+        with tools and streaming (DESIGN-002). `gpt-oss:120b` declares
+        131,072, so the fallback could not serve a request the tier admits:
+        every long prompt fell through to the infinite backstop instead of a
+        tier model. `beam` declares 1,048,576 with tools and thinking, clears
+        the floor, and its list price is lower on output ($0.40 against
+        $0.60) as well as input ($0.125 against $0.15) per million tokens."""
+        rules = _rules(self.config)
+        for tier in ("text:light", "nonstreaming:text:light"):
+            chain = _chain(rules[tier])
+            assert "ollama-cloud/beam" in chain, f"{tier}: the chat hops are {chain}"
+            assert not any("gpt-oss" in hop for hop in chain), (
+                f"{tier}: a sub-floor hop survived: {chain}"
+            )
+        models = _provider_names(self.config)["ollama-cloud"]["keys"][0]["models"]
+        assert "beam" in models, "the chain names a model the allowlist refuses"
+        assert "gpt-oss:120b" not in models, (
+            "gpt-oss:120b's 131,072 context sits below the Light floor; it "
+            "must not come back into the allowlist under this tier's name"
+        )
 
     def test_default_target_matches_ladder_head(self):
         rules = _rules(self.config)

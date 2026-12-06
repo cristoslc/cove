@@ -111,11 +111,11 @@
           "name": "ollama-cloud",
           "value": "env.OLLAMA_API_KEY",
           "models": [
+            "beam",
             "deepseek-v4.1-flash",
             "glm-5.3",
             "glm-5.3-flash",
             "glm-5.4",
-            "gpt-oss:120b",
             "kimi-k3.1-pro"
           ],
           "weight": 1.0
@@ -259,7 +259,7 @@
           }
         ],
         "fallbacks": [
-          "ollama-cloud/gpt-oss:120b",
+          "ollama-cloud/beam",
           "syn-infinite-backstop/infinite:small:vision"
         ],
         "priority": 1,
@@ -351,7 +351,7 @@
           }
         ],
         "fallbacks": [
-          "ollama-cloud/gpt-oss:120b"
+          "ollama-cloud/beam"
         ],
         "priority": 6,
         "enabled": true
