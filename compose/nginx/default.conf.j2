@@ -26,12 +26,26 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
+# THE CORE UPSTREAMS RE-RESOLVE THEIR DNS (2026-12-07). A bare
+# `server forgejo:3000;` is resolved ONCE at nginx start and cached for the
+# life of the worker, so a `cove up` that recreated forgejo on a new address
+# left nginx dialing the dead one: every git.cove request answered 502 for
+# 45 minutes on 2026-12-07 (09:17 recreate -> 10:02 `nginx -s reload`), and
+# the hourly homelab tick's fetch failed against it. `resolve` (nginx
+# 1.27.3+) re-resolves in the background against Docker's embedded DNS;
+# `zone` keeps the peer list in shared memory so an address change applies
+# without a reload. vault gets the same treatment because it is recreated by
+# the same converge.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
 upstream forgejo_backend {
-    server forgejo:3000;
+    zone forgejo_backend 64k;
+    server forgejo:3000 resolve;
 }
 
 upstream vault_backend {
-    server vault:8200;
+    zone vault_backend 64k;
+    server vault:8200 resolve;
 }
 
 # Optional profiled services (bifrost, speedtest, ...) may not be running.
