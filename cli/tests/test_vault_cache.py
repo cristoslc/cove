@@ -5,7 +5,8 @@ from unittest.mock import patch, MagicMock, call
 
 import pytest
 
-from cove import vault_cache
+from cove import local_cache, vault_cache
+from kv_v2_fake import KVv2Fake
 
 
 class TestVaultAddrDefault:
@@ -228,3 +229,128 @@ class TestVaultTLSContext:
             assert "//v1/" not in url, (
                 f"URL must not contain a double slash before /v1/, got: {url}"
             )
+
+
+REF = "op://Private/Test Item/password"
+OTHER_REF = "op://Private/Other Item/token"
+META_PATH = "secret/metadata/op-cache/private/test-item/password"
+
+
+@pytest.fixture()
+def local_store(monkeypatch, tmp_path):
+    """Point the file cache at a temp dir so a test never reads the real one."""
+    monkeypatch.setattr(local_cache, "_CACHE_DIR", tmp_path / "cove")
+    monkeypatch.setattr(local_cache, "_CACHE_FILE", tmp_path / "cove" / "op-cache.json")
+
+
+@pytest.fixture()
+def kv(monkeypatch):
+    """Replace the Vault HTTP seam with the in-memory KV v2 fake."""
+    fake = KVv2Fake()
+    monkeypatch.setattr(vault_cache, "_vault_request", fake.request)
+    return fake
+
+
+class TestVaultForget:
+    def test_forget_deletes_metadata_not_the_soft_delete_path(self, kv):
+        """A data-path DELETE is a soft delete an undelete can reverse, so the
+        verb must destroy the metadata instead."""
+        vault_cache._vault_write(REF, "value")
+
+        assert vault_cache.vault_forget(REF) is True
+
+        assert ("DELETE", META_PATH) in kv.calls
+        assert not any(
+            method == "DELETE" and path.startswith("secret/data/")
+            for method, path in kv.calls
+        )
+        assert vault_cache.vault_get_cached(REF) is None
+        assert META_PATH.split("/metadata/", 1)[1] not in kv.meta
+
+    def test_forget_is_idempotent_on_an_absent_ref(self, kv):
+        vault_cache._vault_write(REF, "value")
+
+        assert vault_cache.vault_forget(REF) is True
+        assert vault_cache.vault_forget(REF) is False
+
+    def test_forget_raises_when_the_metadata_read_fails(self, monkeypatch):
+        def boom(method, path, body=None, _allow_retry=True):
+            return 500, {"errors": ["storage unavailable"]}
+
+        monkeypatch.setattr(vault_cache, "_vault_request", boom)
+        with pytest.raises(RuntimeError, match="metadata read failed"):
+            vault_cache.vault_forget(REF)
+
+
+class TestForgetOpRef:
+    def test_clears_both_stores(self, kv, local_store):
+        local_cache.put(REF, "value")
+        vault_cache._vault_write(REF, "value")
+
+        assert vault_cache.forget_op_ref(REF) == (True, True)
+
+        assert local_cache.get(REF) is None
+        assert vault_cache.vault_get_cached(REF) is None
+
+    def test_absent_ref_reports_both_stores_untouched(self, kv, local_store):
+        assert vault_cache.forget_op_ref(REF) == (False, False)
+
+    def test_vault_failure_leaves_the_local_copy_readable(self, monkeypatch, local_store):
+        """Order matters: a Vault error must fail loud while the value still
+        resolves, not leave a half-purged cache reported as success."""
+        local_cache.put(REF, "value")
+
+        def boom(method, path, body=None, _allow_retry=True):
+            return 500, {"errors": ["storage unavailable"]}
+
+        monkeypatch.setattr(vault_cache, "_vault_request", boom)
+        with pytest.raises(RuntimeError):
+            vault_cache.forget_op_ref(REF)
+
+        assert local_cache.get(REF) == "value"
+
+
+class TestVaultListRefs:
+    def test_returns_the_stored_ref_spelling(self, kv):
+        vault_cache._vault_write(REF, "one")
+        vault_cache._vault_write(OTHER_REF, "two")
+
+        assert vault_cache.vault_list_refs() == sorted([REF, OTHER_REF])
+
+    def test_empty_store_lists_nothing(self, kv):
+        assert vault_cache.vault_list_refs() == []
+
+    def test_non_latest_versions_are_not_resurrected(self, kv):
+        """Forgetting destroys metadata, so a later write starts at version 1."""
+        vault_cache._vault_write(REF, "value")
+        vault_cache.vault_forget(REF)
+        vault_cache._vault_write(REF, "value-again")
+
+        assert kv.versions["op-cache/private/test-item/password"] == 1
+        assert vault_cache.vault_list_refs() == [REF]
+
+    def test_entry_without_a_stored_ref_falls_back_to_its_slug_path(self, kv):
+        """Entries written before `op_ref` was stored cannot be spelled as they
+        were cached; the slug path still addresses the same Vault entry."""
+        kv.meta["op-cache/homelab/bytqxintw43bgcmcub5rf67jye/password"] = {}
+
+        assert vault_cache.vault_list_refs() == [
+            "op://homelab/bytqxintw43bgcmcub5rf67jye/password"
+        ]
+
+    def test_the_derived_ref_forgets_the_same_vault_path(self, kv):
+        kv.meta["op-cache/homelab/bytqxintw43bgcmcub5rf67jye/password"] = {}
+        derived = vault_cache.vault_list_refs()[0]
+
+        assert vault_cache.vault_forget(derived) is True
+        assert "op-cache/homelab/bytqxintw43bgcmcub5rf67jye/password" not in kv.meta
+
+    def test_soft_deleted_residual_is_listed_and_forgettable(self, kv):
+        """A data-path soft delete leaves metadata behind; enumeration must
+        surface it rather than hide the leftover."""
+        vault_cache._vault_write(REF, "value")
+        kv.request("DELETE", "secret/data/op-cache/private/test-item/password")
+
+        assert vault_cache.vault_list_refs() == ["op://private/test-item/password"]
+        assert vault_cache.vault_forget("op://private/test-item/password") is True
+        assert "op-cache/private/test-item/password" not in kv.meta

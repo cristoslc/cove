@@ -215,3 +215,142 @@ def test_vault_get_missing_operator_ref_points_at_vault_put(monkeypatch):
     assert result.exit_code != 0
     assert "cove creds vault-put forgejo-token" in result.output
     assert "batch-pull" not in result.output
+
+
+# Cache purge and enumeration: the operator saw `vault-get` answer 0 with a
+# value after the 1Password item behind it was archived, because a cache hit
+# and a live read are indistinguishable to the caller. vault-forget clears both
+# stores and vault-list names what is cached so an orphan cannot hide.
+
+import json
+
+import pytest
+
+from cove import local_cache, vault_cache
+from kv_v2_fake import KVv2Fake
+
+
+@pytest.fixture()
+def stores(monkeypatch, tmp_path):
+    """Both stores wired to an in-memory Vault and a temp local file."""
+    fake = KVv2Fake()
+    monkeypatch.setattr(vault_cache, "_vault_request", fake.request)
+    monkeypatch.setattr(local_cache, "_CACHE_DIR", tmp_path / "cove")
+    monkeypatch.setattr(local_cache, "_CACHE_FILE", tmp_path / "cove" / "op-cache.json")
+    return fake
+
+
+def _seed_both(store_ref=OP_REF, value=SECRET):
+    local_cache.put(store_ref, value)
+    vault_cache._vault_write(store_ref, value)
+
+
+def test_vault_forget_then_vault_get_reports_not_cached(stores):
+    from cove.creds import vault_forget, vault_get
+
+    _seed_both()
+
+    forgotten = CliRunner().invoke(vault_forget, [OP_REF])
+    assert forgotten.exit_code == 0, forgotten.output
+    assert "forgotten from local cache, Vault" in forgotten.output
+    assert SECRET not in forgotten.output
+
+    read = CliRunner().invoke(vault_get, [OP_REF])
+    assert read.exit_code != 0
+    assert "not cached" in read.output
+    assert SECRET not in read.output
+
+
+def test_vault_forget_twice_reports_absent_and_exits_zero(stores):
+    from cove.creds import vault_forget
+
+    _seed_both()
+    assert CliRunner().invoke(vault_forget, [OP_REF]).exit_code == 0
+
+    second = CliRunner().invoke(vault_forget, [OP_REF])
+
+    assert second.exit_code == 0, second.output
+    assert "is not cached" in second.output
+    assert SECRET not in second.output
+
+
+def test_vault_forget_alias_and_literal_ref_delete_the_same_entry(stores):
+    from cove.creds import vault_forget
+
+    _seed_both(RENOVATE_REF)
+    by_alias = CliRunner().invoke(vault_forget, ["forgejo-token"])
+    assert by_alias.exit_code == 0, by_alias.output
+    assert local_cache.get(RENOVATE_REF) is None
+    assert vault_cache.vault_get_cached(RENOVATE_REF) is None
+
+    _seed_both(RENOVATE_REF)
+    by_literal = CliRunner().invoke(vault_forget, [RENOVATE_REF])
+    assert by_literal.exit_code == 0, by_literal.output
+    assert local_cache.get(RENOVATE_REF) is None
+    assert vault_cache.vault_get_cached(RENOVATE_REF) is None
+
+
+def test_vault_forget_vault_failure_is_loud_and_prints_no_value(monkeypatch, stores):
+    from cove.creds import vault_forget
+
+    _seed_both()
+
+    def boom(method, path, body=None, _allow_retry=True):
+        return 500, {"errors": ["storage unavailable"]}
+
+    monkeypatch.setattr(vault_cache, "_vault_request", boom)
+    result = CliRunner().invoke(vault_forget, [OP_REF])
+
+    assert result.exit_code != 0
+    assert "metadata read failed" in result.output
+    assert SECRET not in result.output
+
+
+def test_vault_forget_rejects_an_unknown_name(stores):
+    from cove.creds import vault_forget
+
+    result = CliRunner().invoke(vault_forget, ["not-a-credential"])
+
+    assert result.exit_code != 0
+    assert "not-a-credential" in result.output
+
+
+def test_vault_list_reports_each_ref_with_its_stores(stores):
+    from cove.creds import vault_list
+
+    local_cache.put(OP_REF, SECRET)
+    vault_cache._vault_write(RENOVATE_REF, SECRET)
+    local_cache.put(RENOVATE_REF, SECRET)
+
+    result = CliRunner().invoke(vault_list, ["--json"])
+
+    assert result.exit_code == 0, result.output
+    rows = {row["ref"]: row["stores"] for row in json.loads(result.output)}
+    assert rows[OP_REF] == ["local"]
+    assert rows[RENOVATE_REF] == ["local", "vault"]
+    assert SECRET not in result.output
+
+
+def test_vault_list_local_only_never_touches_vault(monkeypatch, stores):
+    from cove.creds import vault_list
+
+    local_cache.put(OP_REF, SECRET)
+
+    def boom():
+        raise AssertionError("--store local must not reach Vault")
+
+    monkeypatch.setattr(vault_cache, "vault_list_refs", boom)
+    result = CliRunner().invoke(vault_list, ["--store", "local"])
+
+    assert result.exit_code == 0, result.output
+    assert OP_REF in result.output
+    assert SECRET not in result.output
+
+
+def test_vault_list_empty_cache_says_so(stores):
+    from cove.creds import vault_list
+
+    result = CliRunner().invoke(vault_list, [])
+
+    assert result.exit_code == 0, result.output
+    assert "No cached references" in result.output

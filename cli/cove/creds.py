@@ -1,5 +1,6 @@
 """CLI commands for credential lifecycle management."""
 
+import json
 import os
 import stat
 import sys
@@ -106,6 +107,10 @@ def creds():
         cove creds vault-get 'op://Private/My Secret/password'
 
         cove creds vault-put 'op://Private/My Secret/password'
+
+        cove creds vault-forget 'op://Private/My Secret/password'
+
+        cove creds vault-list
 
         cove creds batch-pull
 
@@ -234,6 +239,101 @@ def vault_get(op_ref: str):
     raise click.ClickException(
         f"{op_ref} is not cached. Run `cove creds batch-pull` first."
     )
+
+
+@creds.command("vault-forget")
+@click.argument("op_ref")
+def vault_forget(op_ref: str):
+    """Remove a cached op:// reference from the local cache and Vault.
+
+    Resolves a credential name through the same table as vault-get/vault-put,
+    so forgetting `forgejo-token` forgets the reference it names. Idempotent:
+    a reference in neither store prints "not cached" and exits 0, so a cleanup
+    script can run twice. Never prints the value.
+
+    Both stores are cleared because vault-get reads local first and a Vault hit
+    rewrites the local copy; forgetting one leaves the other to answer.
+
+    Examples:
+
+        cove creds vault-forget 'op://Private/My Secret/password'
+
+        cove creds vault-forget forgejo-token
+    """
+    try:
+        op_ref = resolve_ref(op_ref)
+    except ValueError as e:
+        raise click.ClickException(str(e))
+    try:
+        local_removed, vault_removed = vault_cache.forget_op_ref(op_ref)
+    except (ValueError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+    if not (local_removed or vault_removed):
+        click.echo(f"{op_ref} is not cached.")
+        return
+    stores = [
+        name
+        for name, removed in (("local cache", local_removed), ("Vault", vault_removed))
+        if removed
+    ]
+    click.echo(f"  {op_ref}: forgotten from {', '.join(stores)}")
+
+
+@creds.command("vault-list")
+@click.option(
+    "--store",
+    type=click.Choice(["both", "local", "vault"]),
+    default="both",
+    show_default=True,
+    help="Which cache to enumerate. 'local' needs no Vault token.",
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit rows as JSON.")
+def vault_list(store: str, as_json: bool):
+    """List cached op:// references by name, never by value.
+
+    The local store is a file and always readable; the Vault store needs the
+    root token. A reference in both stores is listed once with both sources.
+    Resolving the original spelling from the Vault store reads each entry's
+    stored op_ref, because the KV path holds slugs.
+
+    Examples:
+
+        cove creds vault-list
+
+        cove creds vault-list --store local
+
+        cove creds vault-list --json
+    """
+    from cove import local_cache as lc
+
+    local_refs: set[str] = set(lc.refs()) if store in ("both", "local") else set()
+    vault_refs: set[str] = set()
+    if store in ("both", "vault"):
+        try:
+            vault_refs = set(vault_cache.vault_list_refs())
+        except (ValueError, RuntimeError) as e:
+            raise click.ClickException(str(e))
+    rows = []
+    for ref in sorted(local_refs | vault_refs):
+        rows.append(
+            {
+                "ref": ref,
+                "stores": [
+                    name
+                    for name, refs in (("local", local_refs), ("vault", vault_refs))
+                    if ref in refs
+                ],
+            }
+        )
+    if as_json:
+        click.echo(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        click.echo("No cached references.")
+        return
+    width = max(len(row["ref"]) for row in rows)
+    for row in rows:
+        click.echo(f"  {row['ref']:<{width}}  {','.join(row['stores'])}")
 
 
 @creds.command("1p-bulk-write")

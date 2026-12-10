@@ -44,6 +44,27 @@ def put(op_ref: str, value: str) -> None:
         _save(data)
 
 
+def delete(op_ref: str) -> bool:
+    """Remove one cached reference; True when it was present.
+
+    Deleting an absent reference is not an error: `cove creds vault-forget`
+    promises a second run reports "not cached" rather than failing.
+    """
+    with LOCK:
+        data = _load()
+        if op_ref not in data:
+            return False
+        del data[op_ref]
+        _save(data)
+        return True
+
+
+def refs() -> list[str]:
+    """Every cached reference, sorted. Keys only: values stay on disk."""
+    with LOCK:
+        return sorted(_load())
+
+
 def batch_pull(op_refs: list[str]) -> dict[str, str]:
     missing = []
     with LOCK:

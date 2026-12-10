@@ -63,6 +63,32 @@ A vault move is therefore one exported variable plus a converge, not thirteen re
 
 A scheduled run has no shell, so `cove up` records an exported value in `~/.config/cove/op-vault` (one line, the vault name, no secret). Resolution order is the variable, then that file, then `Private`. Without the file, the daily `cove update` agent and the Renovate merge gate would keep reading `Private` after a move, which a service-account token cannot read. A run with no variable never overwrites what an earlier one recorded.
 
+## Reading the cache, and forgetting what it holds
+
+`vault-get` answers from the local file first, then Vault, and only touches 1Password when neither holds the reference. A cache hit therefore exits 0 even when the 1Password item behind it was archived or deleted: the value reads back clean while the record is gone. Treat a 0 from `vault-get` as "the cache has it", not as "1Password still has it".
+
+Two verbs keep the cache inspectable and prunable:
+
+```shell
+# every reference either store holds, never a value
+cove creds vault-list
+
+# the local file alone, no Vault token needed
+cove creds vault-list --store local
+
+# remove one reference from both stores
+cove creds vault-forget 'op://<vault>/<item>/<field>'
+
+# aliases resolve like every sibling verb
+cove creds vault-forget forgejo-token
+```
+
+`vault-forget` clears both stores because a read that misses the local file falls through to Vault and rewrites the local copy. It is idempotent: a reference in neither store prints `<ref> is not cached.` and exits 0, so a cleanup can run twice without a special case. It never prints the value it removes.
+
+Inside Vault the verb deletes the KV v2 **metadata**, not the data path. A data-path DELETE is only a soft delete: the next read answers 404, but the version is still stored and `undelete` with that version number returns the value. Metadata deletion removes every version, so nothing can bring the value back. Measured against OpenBao 2.7.2 on 2026-12-10: soft delete left the version recoverable, metadata delete left a 404 on both the data and the metadata path.
+
+`vault-list` names each reference once and adds the stores that hold it (`local`, `vault`, or both). Vault listings return slugs rather than titles, so the command reads each entry's stored `op_ref`; an entry written before that field existed, or a soft-deleted residual, is shown as its slug path instead. That fallback still addresses the same Vault entry, so `vault-forget` can remove it.
+
 ## What Cove needs from the vault
 
 References resolve by **item title and field id**, so a vault move has to carry the items whole: moving one and retitling it breaks the reference that names it.
