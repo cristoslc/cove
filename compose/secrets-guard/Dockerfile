@@ -12,7 +12,7 @@
 # `cove secrets-guard up`). One image works with any ruleset, a rules change
 # needs no rebuild, and an operator can read the exact rules in force instead of
 # trusting what a layer was built with.
-FROM golang:1.25.4-alpine@sha256:d3f0cf7723f3429e3f9ed846243970b20a2de7bae6a5b66fc5914e228d831bbb AS build
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 
 WORKDIR /src
 
