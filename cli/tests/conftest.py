@@ -33,6 +33,16 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+# The 1Password vault name is install state (`~/.config/cove/op-vault`), read at
+# import time by cove.opvault. A developer whose recorded vault is not the
+# default would fail every reference assertion in test_creds.py, so the unit
+# tier pins the default before any cove module is imported. Resolution itself
+# is not lost to this: test_op_vault_setting.py sets the variable, reloads the
+# modules, and asserts against a sandboxed `cove_home`. Set, not setdefault —
+# an exported value in the developer's shell is the same leak as the file.
+os.environ["COVE_OP_VAULT"] = "Private"
+
+
 # Make the sibling gate module importable, then re-export its pytest hooks so
 # `@pytest.mark.live` tests skip and the mutation guard is installed for the
 # whole suite. See live_tier_gate.py for the rationale.
