@@ -1,7 +1,8 @@
 # The OTel collector image ships without an SBOM, and its pin has two names
 
 **Found:** 2026-11-25, cutting v0.15.19 (the collector landed in #199)
-**Status:** Open, and now live exposure. The collector was deployed on 2026-12-09 and has been exporting since (86 MB in `spans.jsonl` plus one rotated archive by 2026-12-15), so an image in service has no bill of materials in the release asset set.
+**Status:** **Resolved 2026-12-15.** The inventory folds the two collector rows into one (`otel-collector`, group-vars digest, 18 rows and 13 distinct image refs), all four missing snapshots are committed (`otel-collector` 846 components, `bifrost` 251, `secrets-guard` 71, `bifrost-dns` 19), and `test_every_image_pin_has_a_cyclonedx_snapshot` fails the unit tier when an image pin has no snapshot. The history below is kept as written.
+**Live exposure until then:** the collector was deployed on 2026-12-09 and had been exporting since (86 MB in `spans.jsonl` plus one rotated archive by 2026-12-15), so an image in service had no bill of materials in the release asset set.
 **Corrected 2026-12-15:** the claim below that "every other image pin has a committed CycloneDX snapshot" was never true. Measured against the inventory that day, four image pins lack one — `otel_collector`, `bifrost`, `bifrost-dns`, `secrets-guard` — out of fourteen image-kind pins and nine committed SBOMs. The duplicate-name row below is real and still present. Anything that walks `sbom/` and assumes one file per image is wrong on four counts, not one.
 
 ## What is wrong
@@ -27,4 +28,4 @@ Two problems follow.
 
 ## Why it is deferred
 
-No longer deferred on those grounds: the collector is deployed, so the missing BOM is a live gap. What still gates the fix is the release step, because `scripts/release.sh` attaches `sbom/*.cdx.json` to both hosts. The next release should carry the four missing SBOMs, the deduplicated inventory row, and the missing-SBOM test together, rather than a second release minutes later.
+No longer deferred on those grounds: the collector is deployed, so the missing BOM is a live gap. What still gated the fix was the release step, because `scripts/release.sh` attaches `sbom/*.cdx.json` to both hosts; the next release carries the four missing SBOMs, the deduplicated inventory row, and the missing-SBOM test together, rather than a second release minutes later.

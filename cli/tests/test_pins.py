@@ -136,3 +136,45 @@ def test_sbom_about_flag_is_about_only():
     assert result.exit_code == 0, result.output
     assert not (Path.cwd() / "sbom").exists()
     assert not (fixture / "sbom").exists()
+
+
+def test_one_inventory_row_per_image_ref():
+    """The collector was printed twice until 2026-12-15: `otel_collector` (the
+    group var, which carries the digest) and `otel-collector` (the service). One
+    image is one row, or an SBOM keyed by either name covers only half of it."""
+    pins = all_pins(REPO_ROOT / "compose")
+    refs = [p.ref for p in pins if p.kind == "image"]
+    duplicated = sorted({ref for ref in refs if refs.count(ref) > 1})
+
+    assert not duplicated, (
+        f"image pins whose reference appears more than once: {duplicated}. "
+        "group_vars/all.yml is authoritative; a compose row for the same image "
+        "must fold into it, not sit beside it under another name."
+    )
+
+
+def test_group_var_image_row_takes_the_service_name():
+    """Underscores in the group var, hyphens in the service: the surviving name
+    is the service's, because that is what a deployment and an SBOM name."""
+    pins = _as_dict(all_pins(REPO_ROOT / "compose"))
+
+    assert ("otel-collector", "image") in pins
+    assert ("otel_collector", "image") not in pins
+    assert pins[("otel-collector", "image")].location == "group_vars/all.yml"
+
+
+def test_every_image_pin_has_a_cyclonedx_snapshot():
+    """`scripts/release.sh` attaches `sbom/*.cdx.json` to both hosts' releases,
+    and nothing failed when one was missing: four image pins shipped without a
+    bill of materials until 2026-12-15. Base images (a Dockerfile `FROM`) stay
+    exempt, matching `scripts/sbom.sh`, which walks image-kind pins only."""
+    pins = all_pins(REPO_ROOT / "compose")
+    images = {p.name for p in pins if p.kind == "image"}
+    snapshots = {path.name.removesuffix(".cdx.json") for path in (REPO_ROOT / "sbom").glob("*.cdx.json")}
+
+    missing = sorted(images - snapshots)
+
+    assert not missing, (
+        f"image pins with no sbom/<name>.cdx.json: {missing}. Build or pull the "
+        "image, run `bash scripts/sbom.sh <name>`, and commit the snapshot."
+    )

@@ -3,6 +3,13 @@
 Found 2026-10-13 while promoting PR #61's converge gating (found via live
 `cove update --check` disagreeing with the venv run).
 
+**Update 2026-12-15.** Defect 1 is fixed by #225: `[tool.setuptools.packages.find]`
+now sets `include = ["cove*"]`, so namespace discovery cannot sweep `cli/build/`
+(the published 0.15.19 wheel carried 1170 of its 1336 entries as
+`build/lib/build/lib/...`). A wheel built from `main` today is 113 entries, none
+nested, pinned by `cli/tests/test_wheel_contents.py`. Defect 2 is still open:
+that same wheel contains no `.env.example`.
+
 ## Problem
 
 Two packaging defects, both visible in every `cli/dist/cove_cli-*.whl`:

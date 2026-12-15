@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -145,23 +145,45 @@ def _from_compose_file(compose_path: Path, rel: str) -> list[Pin]:
 
 
 def all_pins(compose_dir: Path) -> list[Pin]:
-    """Every pin in the stack, deduplicated by (name, kind, ref), in stable order.
+    """Every pin in the stack, one row per artifact, in stable order.
 
-    group_vars image pins are authoritative for their component: a same-name
-    compose `image` pin is replaced (vault carries its digest only there;
-    forgejo carries a tag override there).
+    `group_vars/all.yml` is authoritative for an image it declares. A compose
+    `image` row with the same name is replaced by it (vault carries its digest
+    only there; forgejo a tag override). A compose row that resolves to the same
+    image under a *different* name is folded into it, taking the service name:
+    `otel_collector_image` names the component with an underscore while the
+    service is `otel-collector`, so the inventory printed one digest as two rows
+    and an SBOM keyed to either name covered only one of them.
     """
-    found: list[Pin] = _from_group_vars(compose_dir)
+    group = _from_group_vars(compose_dir)
+    compose: list[Pin] = []
     for name in PINNED_COMPOSE_FILES:
         path = compose_dir / name
         if path.exists():
-            found.extend(_from_compose_file(path, name))
+            compose.extend(_from_compose_file(path, name))
+
+    group_by_name = {pin.name: pin for pin in group}
+    group_by_ref = {pin.ref: pin for pin in group if pin.kind == "image"}
+
+    folded: dict[str, Pin] = {}
+    kept: list[Pin] = []
+    for pin in compose:
+        if pin.name in group_by_name:
+            continue  # same component: group_vars is authoritative
+        authority = group_by_ref.get(pin.ref) if pin.kind == "image" else None
+        if authority is not None:
+            # One image, two names. The pin (digest, file) stays group_vars'; the
+            # name becomes the service's, which is what a deployment and an SBOM
+            # refer to.
+            folded[authority.name] = replace(authority, name=pin.name)
+            continue
+        kept.append(pin)
+
+    found = [folded.get(pin.name, pin) for pin in group] + kept
+    order = {p.name: i for i, p in enumerate(found)}
     by_key: dict[tuple[str, str], Pin] = {}
     for pin in found:
-        key = (pin.name, pin.kind)
-        if pin.location == GROUP_VARS_FILE or key not in by_key:
-            by_key[key] = pin
-    order = {p.name: i for i, p in enumerate(found)}
+        by_key.setdefault((pin.name, pin.kind), pin)
     return sorted(by_key.values(), key=lambda p: order.get(p.name, len(order)))
 
 
