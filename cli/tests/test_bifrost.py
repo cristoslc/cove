@@ -17,6 +17,7 @@ Coverage:
   with ordered fallback, and the structural streaming-only gate.
 """
 
+import ipaddress
 import json
 import os
 import sqlite3
@@ -836,6 +837,26 @@ class TestBifrostComposeSurface:
         net = data["networks"]["bifrost-egress"]
         subnet = net["ipam"]["config"][0]["subnet"]
         assert subnet == "172.43.0.0/24"
+
+    def test_egress_pool_never_hands_out_the_pinned_sink_address(self):
+        """The sink pins .10; dynamic allocation must stay off it.
+
+        Same failure shape as the ingress pin (2026-12-15: a container took
+        nginx's 172.28.0.10 while nginx was down and the next `cove up` died
+        with "Address already in use"). Here the loser is the gateway: a
+        bifrost-profile service started while the sink is down would take its
+        address, and the gateway's `dns:` would point at the wrong container.
+        """
+        data = _load_compose()
+        pool = data["networks"]["bifrost-egress"]["ipam"]["config"][0]
+        subnet = ipaddress.ip_network(pool["subnet"])
+        ip_range = ipaddress.ip_network(pool["ip_range"])
+        assert ip_range.subnet_of(subnet)
+        pinned = data["services"]["bifrost-dns"]["networks"]["bifrost-egress"][
+            "ipv4_address"
+        ]
+        assert ipaddress.ip_address(pinned) in subnet
+        assert ipaddress.ip_address(pinned) not in ip_range
 
     def test_dns_allowlist_shape(self):
         content = (BIFROST_DIR / "dnsmasq.conf").read_text()

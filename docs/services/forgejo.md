@@ -130,3 +130,17 @@ Cove overrides it in the compose environment (`FORGEJO__security__REVERSE_PROXY_
 - Forgejo trusts exactly that address and nothing else.
 
 Both values are overridable (`NGINX_IP`, `FORGEJO_TRUSTED_PROXY`) but must stay equal; a test asserts they do, that the address lives inside the declared subnet, and that the wildcard never returns. Changing the network is a stack-wide recreate: every container joins a new `cove_default` with the new subnet on the next converge.
+
+### The address is reserved, not just declared
+
+A declared subnet does not keep the address free. Docker's IPAM hands out the lowest free address on the network, so any container started while nginx is down takes `172.28.0.10`, and the next `cove up` fails with:
+
+```
+Container cove-nginx  Error response from daemon: failed to set up container networking: Address already in use
+```
+
+That is what happened on 2026-12-15: nginx had exited on a transient upstream error, `cove-forgejo-runner` was recreated onto the free address, and every converge for the next seven hours failed at the same task while all eleven other containers reported `Running`.
+
+The declared `ip_range` (`172.28.0.128/25`) is what actually reserves it. Dynamic allocation is confined to the upper half of the subnet, so the addresses below `.128` are only reachable by a service that pins one; the bridge gateway moves to `.128`, the first address of the range. A pinned address inside the range would be handed out twice, so `test_forgejo_trusts_exactly_the_ingress_address` fails if one ever lands there. `bifrost-egress` carries the same reservation for the sink's `172.43.0.10`.
+
+Consequence for recovery: `docker start cove-nginx` still fails while another container holds the address. Recreate the squatter (`docker compose up -d --force-recreate <service>`) to move it into the dynamic pool, then start nginx. Compose recreates the network itself when the `ipam` config changes, which is a stack-wide restart.

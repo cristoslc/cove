@@ -28,6 +28,7 @@ Run unit:  pytest cli/tests/test_forgejo.py -m "not e2e and not staging"
 from pathlib import Path
 
 import os
+import ipaddress
 import re
 import shutil
 import subprocess
@@ -643,6 +644,17 @@ def test_forgejo_trusts_exactly_the_ingress_address():
         "the pinned address must live inside the declared subnet"
     )
     assert trusted_default != "*", "the wildcard must never be the default again"
+
+    # A declared subnet does not reserve the pin: dynamic allocation hands out
+    # the lowest free address, so a container started while nginx is down takes
+    # 172.28.0.10 and nginx then fails with "Address already in use"
+    # (2026-12-15, forgejo-runner held it). ip_range keeps dynamic addresses
+    # strictly above the pinned one.
+    ip_range = compose["networks"]["default"]["ipam"]["config"][0]["ip_range"]
+    assert ipaddress.ip_network(ip_range).subnet_of(ipaddress.ip_network(subnet))
+    assert ipaddress.ip_address(nginx_default) not in ipaddress.ip_network(ip_range), (
+        "the dynamic pool must never hand out the pinned ingress address"
+    )
 
 
 class TestForgejoSshHostKeyDurability:

@@ -224,15 +224,21 @@ cat > "$STAGING_COMPOSE_OVERRIDE" <<EOF
 # and bifrost.cove vhosts answer 403 to every request. NGINX_IP and
 # FORGEJO_TRUSTED_PROXY in staging.env point at the staging ingress address,
 # not the live one.
+#
+# Each declared subnet carries the same ip_range reservation as the live file:
+# the pinned ingress (.10) lives below the dynamic pool, so no container can
+# take it while nginx is down.
 networks:
   default:
     ipam:
       config:
         - subnet: 172.29.0.0/24
+          ip_range: 172.29.0.128/25
   bifrost-egress:
     ipam:
       config:
         - subnet: 172.46.0.0/24
+          ip_range: 172.46.0.128/25
 services:
   forgejo-runner:
     volumes:
@@ -319,13 +325,17 @@ fi
 # A staging stack created before the subnet split keeps its old dynamic subnet,
 # and the pinned nginx address then fails with "no configured subnet contains IP
 # address". Recreate only the staging project (and its network) when the subnet
-# does not match. Bind-mounted data and named volumes survive: no `-v`.
+# or its dynamic range does not match. Bind-mounted data and named volumes
+# survive: no `-v`.
 STAGING_SUBNET="172.29.0.0/24"
+STAGING_IP_RANGE="172.29.0.128/25"
 STAGING_NETWORK="${STAGING_PROJECT}_default"
 CURRENT_SUBNET=$(docker network inspect "$STAGING_NETWORK" \
     --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)
-if [[ -n "$CURRENT_SUBNET" && "$CURRENT_SUBNET" != "$STAGING_SUBNET" ]]; then
-    echo "Staging network $STAGING_NETWORK is $CURRENT_SUBNET, expected $STAGING_SUBNET: recreating the staging project's network" >&2
+CURRENT_IP_RANGE=$(docker network inspect "$STAGING_NETWORK" \
+    --format '{{range .IPAM.Config}}{{.IPRange}}{{end}}' 2>/dev/null || true)
+if [[ -n "$CURRENT_SUBNET" && ( "$CURRENT_SUBNET" != "$STAGING_SUBNET" || "$CURRENT_IP_RANGE" != "$STAGING_IP_RANGE" ) ]]; then
+    echo "Staging network $STAGING_NETWORK is $CURRENT_SUBNET (dynamic $CURRENT_IP_RANGE), expected $STAGING_SUBNET (dynamic $STAGING_IP_RANGE): recreating the staging project's network" >&2
     # Every profile, because the runner lives behind its own profile and a
     # container still attached blocks the network removal. `down` usually
     # removes the project network itself, so only remove what survives.

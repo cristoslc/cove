@@ -627,17 +627,31 @@ networks:
   # guaranteed on every start rather than allocated at random. 172.28.0.0/24
   # sits outside every subnet this host already uses and outside compose's
   # default pools.
+  #
+  # A declared subnet alone does NOT reserve the ingress address. Docker hands
+  # out the lowest free address dynamically, so while nginx is down another
+  # container takes 172.28.0.10 and the next start dies with "failed to set up
+  # container networking: Address already in use" (2026-12-15: the forgejo
+  # runner held the ingress address and `cove up` failed for 7 hours). The
+  # declared addresses below 172.28.0.128 are only reachable by a service that
+  # pins them, so ip_range confines dynamic allocation to the upper half; the
+  # bridge gateway moves to the first address of the range (.128). Declared
+  # pins must stay below the range: test_forgejo_trusts_exactly_the_ingress_address
+  # fails if a pinned address ever falls inside it.
   default:
     driver: bridge
     ipam:
       config:
         - subnet: 172.28.0.0/24
+          ip_range: 172.28.0.128/25
   # Dedicated subnet for the bifrost egress boundary (only the two bifrost
   # profile services join it). 172.43.0.0/24 sits outside every compose
   # default pool (172.17-172.31/16 and 192.168.0.0/16). Only created when a
-  # bifrost-profile service actually starts.
+  # bifrost-profile service actually starts. Same reservation as the project
+  # network: bifrost-dns pins .10, so dynamic allocation stays above .128.
   bifrost-egress:
     driver: bridge
     ipam:
       config:
         - subnet: 172.43.0.0/24
+          ip_range: 172.43.0.128/25

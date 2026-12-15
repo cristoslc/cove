@@ -22,6 +22,7 @@ running daemon, so it runs in the default gate.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -270,6 +271,64 @@ class TestOverrideDrift:
             v["target"] for v in ade_config["services"]["nginx"].get("volumes", [])
         }
         assert staging_targets == base_nginx_volumes
+
+
+class TestGeneratedOverrideNetworkReservation:
+    """The generated override must keep dynamic addresses off the ingress pin.
+
+    The base file confines dynamic allocation above the pinned nginx address
+    (compose/docker-compose.yml, `ip_range`). The staging override REPLACES the
+    base `ipam.config` list, so it has to carry the reservation itself —
+    otherwise staging re-opens the hole it was written to avoid: a container
+    started while nginx is down takes 172.29.0.10 and nginx never starts
+    ("failed to set up container networking: Address already in use").
+    """
+
+    SCRIPT = PROJECT_ROOT / "scripts" / "staging" / "deploy-isolated.sh"
+
+    @staticmethod
+    def _heredoc(file_name: str) -> str:
+        text = TestGeneratedOverrideNetworkReservation.SCRIPT.read_text()
+        opener = f'cat > "${file_name}" <<EOF\n'
+        assert opener in text, (
+            f"deploy-isolated.sh no longer renders {file_name} from a heredoc"
+        )
+        start = text.index(opener) + len(opener)
+        return text[start : text.index("\nEOF\n", start)]
+
+    def test_staging_override_reserves_the_ingress_address(self):
+        override = yaml.safe_load(self._heredoc("STAGING_COMPOSE_OVERRIDE"))
+        pool = override["networks"]["default"]["ipam"]["config"][0]
+        subnet = ipaddress.ip_network(pool["subnet"])
+        ip_range = ipaddress.ip_network(pool["ip_range"])
+        assert ip_range.subnet_of(subnet)
+
+        staging_env = self._heredoc("STAGING_ENV_FILE")
+        nginx_ip = re.search(r"^NGINX_IP=(\S+)$", staging_env, re.M).group(1)
+        assert ipaddress.ip_address(nginx_ip) in subnet
+        assert ipaddress.ip_address(nginx_ip) not in ip_range, (
+            "the staging dynamic pool must never hand out the pinned ingress address"
+        )
+
+    def test_staging_override_reserves_the_bifrost_sink_address(self):
+        override = yaml.safe_load(self._heredoc("STAGING_COMPOSE_OVERRIDE"))
+        pool = override["networks"]["bifrost-egress"]["ipam"]["config"][0]
+        subnet = ipaddress.ip_network(pool["subnet"])
+        ip_range = ipaddress.ip_network(pool["ip_range"])
+        assert ip_range.subnet_of(subnet)
+        pinned = override["services"]["bifrost-dns"]["networks"]["bifrost-egress"][
+            "ipv4_address"
+        ]
+        assert ipaddress.ip_address(pinned) in subnet
+        assert ipaddress.ip_address(pinned) not in ip_range
+
+    def test_network_migration_also_watches_the_dynamic_range(self):
+        """A network from before the reservation is recreated, not reused."""
+        text = self.SCRIPT.read_text()
+        assert "CURRENT_IP_RANGE" in text, (
+            "deploy-isolated.sh must compare the existing network's ip_range; "
+            "without it a pre-reservation staging network is kept and the hole returns"
+        )
 
 
 class TestTeardownProfileCoverage:
