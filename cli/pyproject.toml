@@ -4,6 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
+# Only the runtime package. Without this filter setuptools' namespace discovery
+# (`namespaces` defaults to true) walks any `build/` tree left in this directory
+# and adds it as packages `build.lib.build.lib...`, so each build ships every
+# earlier build inside itself: the published 0.15.19 wheel held 1170 such files
+# of 1336 entries, and a fresh build from a dirty tree produced 1674. It also
+# picked up `tests/` and `scripts/`. The wheel is `cove*` and dist-info only.
+include = ["cove*"]
 
 [tool.setuptools.package-data]
 "cove.templates" = ["*.j2"]

@@ -124,26 +124,35 @@ def _wheel_compose_files(wheel: Path) -> dict[str, bytes]:
 
 
 @pytest.fixture(scope="session")
-def bundled_compose(tmp_path_factory) -> dict[str, bytes]:
-    """The checked-in `compose/` tree as packaged into a freshly built wheel.
+def built_wheel(tmp_path_factory) -> Path:
+    """The deploy artifact: one wheel built per session from an isolated copy.
 
-    The wheel is the deploy artifact (`cove up` / `cove update` extract
-    `~/.config/cove/compose/` from it), so this is the authoritative view of
-    what actually ships. Built in an isolated copy of the repo: the gitignored
-    in-tree artifact (`cli/cove/resources/compose/`) is neither read nor
-    mutated, so a stale local copy cannot fail the drift guards and a real
-    packaging gap still can.
+    Built outside the checkout so the gitignored in-tree artifacts
+    (`cli/cove/resources/compose/`, `cli/build/`, `cli/dist/`) are neither read
+    nor mutated. Shared by every fixture and test that needs to see what
+    actually ships.
     """
     repo = _repo_root()
     if not (repo / "cli" / "pyproject.toml").exists():
         pytest.skip(f"cli/ not found under {repo}")
 
-    work = tmp_path_factory.mktemp("cove-bundle")
+    work = tmp_path_factory.mktemp("cove-wheel")
     tree = work / "src"
     tree.mkdir()
     _copy_cli_tree(repo, tree)
-    wheel = _build_wheel(tree / "cli", work / "wheels")
-    return _wheel_compose_files(wheel)
+    return _build_wheel(tree / "cli", work / "wheels")
+
+
+@pytest.fixture(scope="session")
+def bundled_compose(built_wheel) -> dict[str, bytes]:
+    """The checked-in `compose/` tree as packaged into a freshly built wheel.
+
+    The wheel is the deploy artifact (`cove up` / `cove update` extract
+    `~/.config/cove/compose/` from it), so this is the authoritative view of
+    what actually ships. A stale local copy cannot fail the drift guards, and a
+    real packaging gap still can.
+    """
+    return _wheel_compose_files(built_wheel)
 
 
 @pytest.fixture(scope="session")
