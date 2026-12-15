@@ -98,6 +98,20 @@
         "codeberg.org/forgejo/forgejo"
       ],
       "allowedVersions": "<16"
+    },
+    {
+      "description": "ToolHive stays on the 0.51 line until its upgrade is planned. The pin is v0.51.4 and upstream is at v0.80.0, twenty-nine minor releases away; under 0.x a minor bump is breaking by convention, and the registry format, permission profiles, and `thv serve` surface are what the service docs and the compose flags are written against. Patch updates on the line still flow through the daily PR stream. Upgrade plan belongs in docs/services/toolhive.md.",
+      "matchPackageNames": [
+        "ghcr.io/stacklok/toolhive"
+      ],
+      "allowedVersions": "<0.52"
+    },
+    {
+      "description": "Bifrost stays on the 2.3 line until a gateway upgrade is rehearsed. compose/bifrost/config.json carries governance, key-management, and OTel plugin blocks written against v2.3.2, and v2.9.1 is six minor releases of schema drift on a service that holds client LLM traffic. Patch updates on the line still flow through the daily PR stream. Upgrade plan belongs in docs/services/bifrost.md.",
+      "matchPackageNames": [
+        "maximhq/bifrost"
+      ],
+      "allowedVersions": "<2.4"
     }
   ],
   "customManagers": [
