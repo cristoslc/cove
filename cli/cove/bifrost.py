@@ -542,6 +542,32 @@ def _neutral_endpoint_backend_key_state() -> str | None:
     return "missing"
 
 
+def _humanize_age(seconds: float) -> str:
+    """A coarse age string for the status line: 12s, 10m, 2h, 3d."""
+    for limit, divisor, unit in ((90, 1, "s"), (5400, 60, "m"), (172800, 3600, "h")):
+        if seconds < limit:
+            return f"{int(seconds // divisor)}{unit}"
+    return f"{int(seconds // 86400)}d"
+
+
+def _collector_span_state() -> str:
+    """Freshness of the collector's span export, read from the host.
+
+    The pinned collector image is distroless, so no healthcheck can run inside
+    it and `docker ps` cannot say whether spans are landing. The file
+    exporter's output can: it grows while the gateway serves. A stale
+    timestamp beside live gateway traffic is the export breaking; a fresh one
+    is the only in-band proof the pipeline works. Never fails the command — an
+    idle gateway legitimately exports nothing.
+    """
+    path = _cove_data_root() / "otel-collector" / "spans" / "spans.jsonl"
+    try:
+        age = time.time() - path.stat().st_mtime
+    except FileNotFoundError:
+        return f"no spans yet ({path})"
+    return f"last span {_humanize_age(age)} ago ({path})"
+
+
 def _probe_health_code(host: str) -> int | None:
     """HTTP status of GET /health through nginx for one hostname (SNI-free
     curl with an explicit Host header), or None when the probe itself
@@ -668,6 +694,9 @@ def status():
         suffix = " (Bifrost-generated, dashboard/API rotates it)" \
             if key == CLIENT_VIRTUAL_KEY_ENV else ""
         click.echo(f"  {key}: {state}{suffix}")
+
+    click.echo("OTel collector (Bifrost span export):")
+    click.echo("  " + _collector_span_state())
 
     click.echo("Checking /health through nginx...")
     surfaces = (

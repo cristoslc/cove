@@ -533,6 +533,17 @@ any converge.
   line as "the collector is down", not "the gateway is broken"; `cove bifrost
   status` and `docker logs cove-otel-collector` are where to look. It is not a
   health condition because a collector outage must never gate inference.
+  The container declares **no healthcheck at all**. The pinned image is
+  distroless — the only executable is `/otelcol-contrib`, with no shell and no
+  `wget` — so the original `CMD-SHELL wget http://127.0.0.1:4318/` probe could
+  never run and the container read `(unhealthy)` from its first interval
+  (measured 2026-12-15: 164 consecutive failures). `validate` is not a
+  substitute: it exits 0 on a collector that is not serving. Instead
+  `cove bifrost status` prints `last span <age> ago` from the file exporter's
+  output, so a stale timestamp beside live gateway traffic is the export
+  breaking, and a fresh one is the only in-band proof the pipeline works. An
+  idle gateway legitimately exports nothing, so the line never fails the
+  command.
   Two drift notes. The image is digest-pinned in three carriers — the compose
   literal, the `cove_image_env_pins` map, and the first-boot `.env` line — and
   a test asserts the digest in all three, because a bare tag floats and a live

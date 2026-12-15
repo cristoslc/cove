@@ -724,6 +724,79 @@ class TestOtelCollectorRetention:
         assert svc["expose"] == ["4318"]
         assert svc["networks"] == ["default"]
 
+    def test_collector_declares_no_healthcheck(self):
+        """The pinned image is distroless, so no probe can run inside it.
+
+        `CMD-SHELL wget` failed on every interval with `exec: "/bin/sh": stat
+        /bin/sh: no such file or directory` and the container reported
+        `(unhealthy)` from the first probe (measured 2026-12-15: 164
+        consecutive failures). `validate` would exit 0 on a collector that is
+        not serving, so it is not a health signal either. A healthcheck here
+        can only lie; `cove bifrost status` reports the span file's age
+        instead, and that line is what a reader should trust.
+        """
+        compose = yaml.safe_load((COMPOSE_DIR / "docker-compose.yml").read_text())
+        svc = compose["services"]["otel-collector"]
+        assert "healthcheck" not in svc, (
+            "the collector image has no shell and no wget; a healthcheck can "
+            "only report a false negative. Read span freshness from "
+            "`cove bifrost status` instead."
+        )
+
+
+class TestCollectorSpanFreshness:
+    """`cove bifrost status` reports the export, since `docker ps` cannot."""
+
+    def test_reports_the_age_of_the_last_span(self, tmp_path, monkeypatch):
+        from cove import bifrost as bf
+
+        spans = tmp_path / "otel-collector" / "spans"
+        spans.mkdir(parents=True)
+        path = spans / "spans.jsonl"
+        path.write_text("{}")
+        old = time.time() - 7200
+        os.utime(path, (old, old))
+        monkeypatch.setattr(bf, "_cove_data_root", lambda: tmp_path)
+
+        assert bf._collector_span_state().startswith("last span 2h ago")
+
+    def test_missing_export_names_the_path_a_reader_should_check(
+            self, tmp_path, monkeypatch):
+        from cove import bifrost as bf
+
+        monkeypatch.setattr(bf, "_cove_data_root", lambda: tmp_path)
+        state = bf._collector_span_state()
+
+        assert state.startswith("no spans yet")
+        assert "otel-collector/spans/spans.jsonl" in state
+
+    def test_age_units_stay_readable(self):
+        from cove import bifrost as bf
+
+        assert bf._humanize_age(12) == "12s"
+        assert bf._humanize_age(600) == "10m"
+        assert bf._humanize_age(7200) == "2h"
+        assert bf._humanize_age(200_000) == "2d"
+
+    def test_status_prints_the_span_line(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        from cove import bifrost as bf
+
+        compose_dir = tmp_path / "compose"
+        compose_dir.mkdir()
+        (compose_dir / "inventory.yml").write_text("all:\n  hosts: {}\n")
+        (compose_dir / ".env").write_text("COVE_DATA_ROOT=" + str(tmp_path) + "\n")
+        monkeypatch.setenv("COVE_COMPOSE_DIR", str(compose_dir))
+        monkeypatch.setattr(
+            bf.subprocess, "run",
+            lambda *a, **k: SimpleNamespace(stdout="", returncode=0, stderr=""),
+        )
+
+        result = CliRunner().invoke(bf.bifrost, ["status"], catch_exceptions=True)
+
+        assert "OTel collector (Bifrost span export):" in result.output
+        assert "no spans yet" in result.output
+
 
 class TestBifrostComposeSurface:
     """The compose surface: digest pin, loopback binding, egress sinkhole."""

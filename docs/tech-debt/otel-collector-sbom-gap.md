@@ -1,7 +1,8 @@
 # The OTel collector image ships without an SBOM, and its pin has two names
 
 **Found:** 2026-11-25, cutting v0.15.19 (the collector landed in #199)
-**Status:** Open. No host runs the collector yet — it sits behind the `bifrost` profile and has not been deployed — so nothing in service is missing a bill of materials. The gap is in the release asset set and the pin inventory.
+**Status:** Open, and now live exposure. The collector was deployed on 2026-12-09 and has been exporting since (86 MB in `spans.jsonl` plus one rotated archive by 2026-12-15), so an image in service has no bill of materials in the release asset set.
+**Corrected 2026-12-15:** the claim below that "every other image pin has a committed CycloneDX snapshot" was never true. Measured against the inventory that day, four image pins lack one — `otel_collector`, `bifrost`, `bifrost-dns`, `secrets-guard` — out of fourteen image-kind pins and nine committed SBOMs. The duplicate-name row below is real and still present. Anything that walks `sbom/` and assumes one file per image is wrong on four counts, not one.
 
 ## What is wrong
 
@@ -26,4 +27,4 @@ Two problems follow.
 
 ## Why it is deferred
 
-Deploying the collector is a separate, open decision (`dec_fkt1fro8lurb`). Doing the SBOM work now would cut another release within minutes of v0.15.19 for an asset no host consumes, and the release that activates the collector can carry both the SBOM and the deploy evidence together. If the collector is approved, this note is the first item in that work.
+No longer deferred on those grounds: the collector is deployed, so the missing BOM is a live gap. What still gates the fix is the release step, because `scripts/release.sh` attaches `sbom/*.cdx.json` to both hosts. The next release should carry the four missing SBOMs, the deduplicated inventory row, and the missing-SBOM test together, rather than a second release minutes later.

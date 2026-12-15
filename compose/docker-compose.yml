@@ -535,11 +535,15 @@ services:
     cap_drop:
       - ALL
     command: ["--config=/etc/otelcol/config.yaml"]
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4318/ || exit 1"]
-      interval: 15s
-      start_period: 20s
-      retries: 5
+    # No healthcheck, because no probe can run in this image. The pinned
+    # collector image is distroless: `docker export` lists 23 paths and the
+    # only executable is /otelcol-contrib, so the previous `CMD-SHELL wget`
+    # failed every time with `exec: "/bin/sh": stat /bin/sh: no such file or
+    # directory` and the container read `(unhealthy)` from its first interval
+    # (measured 2026-12-15: 164 consecutive failures). `validate` is not a
+    # substitute — it exits 0 on a collector that is not serving. Liveness is
+    # read from the export instead: `cove bifrost status` prints the span
+    # file's age, and spans landing is the proof the pipeline works.
     deploy:
       resources:
         limits:
