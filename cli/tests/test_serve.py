@@ -42,7 +42,8 @@ def serve_world(tmp_path, monkeypatch):
     monkeypatch.setattr(srv.time, "sleep", lambda _s: None)
 
     state = SimpleNamespace(
-        docker_up=True, colima_started=False, up_rc=0, loaded=False,
+        docker_up=True, colima_started=False, up_rc=0, up_rcs=[],
+        up_output=[], loaded=False,
     )
     calls: list = []
     unseals: list = []
@@ -54,6 +55,13 @@ def serve_world(tmp_path, monkeypatch):
     # Default: Vault unseal succeeds. Tests that need a failure override
     # cove.vault.ensure_unsealed (the real unseal_or_warn then warns).
     monkeypatch.setattr(vlt, "ensure_unsealed", fake_unseal)
+
+    def _next_up_rc():
+        """The converge exit status for this attempt; a queue lets a test model
+        "fails once, then succeeds" without resetting state."""
+        if state.up_rcs:
+            return state.up_rcs.pop(0)
+        return state.up_rc
 
     def fake_run(cmd, *a, **kw):
         argv = [str(c) for c in cmd]
@@ -71,11 +79,25 @@ def serve_world(tmp_path, monkeypatch):
         if argv[0] == "launchctl" and "list" in argv:
             out = f"{srv.LAUNCHD_LABEL}\n" if state.loaded else "other.agent\n"
             return SimpleNamespace(returncode=0, stdout=out, stderr="")
-        if "up" in argv:
-            return SimpleNamespace(returncode=state.up_rc, stdout="", stderr="")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
+    class _FakeProc:
+        """Stands in for the streamed `cove up` process."""
+
+        def __init__(self):
+            self.stdout = list(state.up_output)
+            self.returncode = _next_up_rc()
+
+        def wait(self):
+            return self.returncode
+
+    def fake_popen(cmd, *a, **kw):
+        argv = [str(c) for c in cmd]
+        calls.append((argv, kw))
+        return _FakeProc()
+
     monkeypatch.setattr(srv.subprocess, "run", fake_run)
+    monkeypatch.setattr(srv.subprocess, "Popen", fake_popen)
     # Colima is present for the fallback tests; individual tests override.
     monkeypatch.setattr(
         srv, "which", lambda name: "/opt/homebrew/bin/colima" if name == "colima" else None
@@ -323,3 +345,79 @@ class TestServeRun:
         assert any("up" in c for (c, _) in serve_world.calls), (
             "the converge must have run before the unseal attempt"
         )
+
+
+class TestServeRunSurvivesABootRace:
+    """The 2026-12-15 outage: one failed converge was the whole login.
+
+    `app.cove.serve` is `RunAtLoad` with no `KeepAlive`, so the boot-time
+    `docker ps` timeout ended the agent for the day. These tests pin the two
+    halves of the fix — a bounded retry, and a log that can be placed in time.
+    """
+
+    def test_a_successful_converge_runs_once(self, serve_world):
+        from cove.serve import serve
+
+        result = CliRunner().invoke(serve, ["run"])
+        assert result.exit_code == 0, result.output
+        ups = [c for (c, _) in serve_world.calls if "up" in c]
+        assert len(ups) == 1, "a healthy converge must not be retried"
+
+    def test_a_failed_converge_is_retried_and_a_later_success_wins(
+        self, serve_world
+    ):
+        from cove.serve import serve
+
+        serve_world.state.up_rcs = [1, 0]
+        result = CliRunner().invoke(serve, ["run"])
+
+        assert result.exit_code == 0, result.output
+        ups = [c for (c, _) in serve_world.calls if "up" in c]
+        assert len(ups) == 2, serve_world.calls
+        assert "attempt 2/3" in result.output
+        assert "Login autostart complete" in result.output
+
+    def test_the_retry_is_bounded_and_then_fails_loud(self, serve_world):
+        from cove.serve import serve
+
+        serve_world.state.up_rc = 1
+        result = CliRunner().invoke(serve, ["run"])
+
+        assert result.exit_code == 1
+        ups = [c for (c, _) in serve_world.calls if "up" in c]
+        assert len(ups) == 3, f"expected the bounded 3 attempts, got {len(ups)}"
+        assert "Login autostart FAILED" in result.output
+
+    def test_the_converge_output_is_piped_and_timestamped(self, serve_world):
+        """Ansible output reaches the log through the parent, so every line
+        carries the time it was printed. Without this the 2026-12-15 log could
+        not be placed in time at all."""
+        import re
+        from cove.serve import serve
+
+        serve_world.state.up_output = ["PLAY [Bring up containers]\n"]
+        result = CliRunner().invoke(serve, ["run"])
+
+        assert result.exit_code == 0, result.output
+        stamped = [
+            line for line in result.output.splitlines()
+            if line.endswith("PLAY [Bring up containers]")
+        ]
+        assert stamped, result.output
+        assert re.match(
+            r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} ",
+            stamped[0],
+        ), stamped[0]
+
+    def test_the_converge_is_not_handed_the_terminal(self, serve_world):
+        """A login agent has no TTY. `cove up` must be spawned with stdin
+        closed and its output captured, never attached to the terminal it does
+        not have."""
+        import subprocess as sp
+        from cove.serve import serve
+
+        CliRunner().invoke(serve, ["run"])
+        up_kwargs = [kw for (c, kw) in serve_world.calls if "up" in c]
+        assert up_kwargs, serve_world.calls
+        assert up_kwargs[0]["stdin"] is sp.DEVNULL
+        assert up_kwargs[0]["stdout"] is sp.PIPE

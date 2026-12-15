@@ -44,19 +44,72 @@ from cove.state import ensure_host_vars
 from cove.llmproxy import edge_secret_vars_file
 
 
+# `docker ps` is the first Docker call `cove up` makes, and it can outlast a
+# runtime that is still waking up. After the 2026-12-15 hard reboot OrbStack
+# answered `docker info` and then took longer than 15 s to answer `docker ps`,
+# so the first attempt raised TimeoutExpired and the entire bring-up aborted:
+# the login agent exited 1 without converging the stack or unsealing Vault, and
+# forge HTTPS stayed down for 7 h 30 m. The 15 s bound is right for a running
+# system and wrong for the first minute after login, so the bound stays and the
+# attempts move: four tries, backing off 2/4/8 s between them, tolerate up to
+# ~74 s of a slow runtime (4 x 15 s of timeout plus 14 s of backoff) without
+# changing the healthy path, which still costs one call and no sleep.
+_DOCKER_PS_TIMEOUT_SECONDS = 15
+_DOCKER_PS_ATTEMPTS = 4
+_DOCKER_PS_BACKOFF_SECONDS = 2.0
+
+
+def _docker_ps_names(*, purpose: str) -> list[str] | None:
+    """Names of running containers, or None when Docker could not answer.
+
+    Retries a slow or refusing runtime with exponential backoff, because at
+    login "docker ps timed out" means "the VM is still booting", not "the stack
+    is broken". A None return is never silent: it prints a WARNING naming the
+    consequence, so a caller can proceed without inventing an empty world.
+    """
+    last_error = "no attempt made"
+    delay = _DOCKER_PS_BACKOFF_SECONDS
+    for attempt in range(1, _DOCKER_PS_ATTEMPTS + 1):
+        try:
+            result = subprocess.run(
+                ["docker", "ps", "--format", "{{.Names}}"],
+                capture_output=True, text=True,
+                timeout=_DOCKER_PS_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            last_error = (
+                f"timed out after {_DOCKER_PS_TIMEOUT_SECONDS}s (attempt "
+                f"{attempt}/{_DOCKER_PS_ATTEMPTS})"
+            )
+        else:
+            if result.returncode == 0:
+                return [n for n in result.stdout.split("\n") if n.strip()]
+            last_error = (
+                f"exited {result.returncode}: "
+                f"{(result.stderr or '').strip() or 'no stderr'}"
+            )
+        if attempt < _DOCKER_PS_ATTEMPTS:
+            time.sleep(delay)
+            delay *= 2
+    click.echo(
+        f"WARNING: `docker ps` {last_error}; {purpose} is skipped for this "
+        "run. A Docker runtime that is still starting is the usual cause.",
+        err=True,
+    )
+    return None
+
+
 def _detect_running_optional_profiles() -> list[str]:
     """Return the compose profiles of optional services that are currently
     running, so `cove up` can reconcile them (recreate with current config)
     without starting stopped optionals."""
-    import json
     from cove.status import OPTIONAL_SERVICES
-    result = subprocess.run(
-        ["docker", "ps", "--format", "{{.Names}}"],
-        capture_output=True, text=True, timeout=15,
+    names = _docker_ps_names(
+        purpose="reconciling the running optional services",
     )
-    if result.returncode != 0:
+    if names is None:
         return []
-    running = set(result.stdout.strip().split("\n"))
+    running = set(names)
     profiles = []
     for container_name, _label, profile in OPTIONAL_SERVICES:
         if container_name in running and profile not in profiles:
@@ -66,13 +119,10 @@ def _detect_running_optional_profiles() -> list[str]:
 
 def _running_compose_containers() -> list[str]:
     """Names of running containers in the deployed Cove compose project."""
-    result = subprocess.run(
-        ["docker", "ps", "--format", "{{.Names}}"],
-        capture_output=True, text=True, timeout=15,
-    )
-    if result.returncode != 0:
+    names = _docker_ps_names(purpose="restarting containers for replaced files")
+    if names is None:
         return []
-    return [n for n in result.stdout.split() if n.startswith("cove-")]
+    return [n for n in names if n.startswith("cove-")]
 
 
 def _container_bind_sources(container: str) -> list[Path]:

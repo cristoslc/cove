@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 from shutil import which
 
@@ -36,6 +37,35 @@ LOG_PATH = Path.home() / "Library" / "Logs" / "cove-serve.log"
 # bounded: the agent must always terminate.
 DOCKER_PROBE_ATTEMPTS = 15
 DOCKER_PROBE_INTERVAL_SECONDS = 2.0
+
+# A failed converge is retried, because the failures this agent actually meets
+# are boot races (a runtime still starting, a VM still booting, a Vault still
+# coming up) and the agent runs exactly once per login. KeepAlive was rejected
+# as the mechanism: it retries forever at launchd's throttle, which would spin
+# a permanently broken stack, and none of it is testable. Three attempts with
+# two waits cover ~2 minutes past the first, then the agent exits 1 and says so.
+UP_ATTEMPTS = 3
+UP_RETRY_DELAY_SECONDS = (30, 90)
+
+
+def _stamp() -> str:
+    """Local ISO 8601 timestamp, seconds precision, for one log line."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _log(message: str = "", *, err: bool = False) -> None:
+    """Write one timestamped line.
+
+    launchd appends this agent's stdout and stderr verbatim, so an untimestamped
+    log is the default. After the 2026-12-15 outage the log's last entry could
+    not be placed in time at all (`last reboot` said 00:36, the file's mtime
+    said 07:27), and reconstructing the 7 h 30 m window took six reads. Every
+    line this module writes carries its own time; `_run_up_streaming` stamps
+    the converge's output the same way.
+    """
+    text = f"{_stamp()} {message}".rstrip()
+    click.echo(text, err=err)
+
 
 
 def _launchctl(*args: str, check: bool) -> subprocess.CompletedProcess:
@@ -154,14 +184,20 @@ def serve_status() -> None:
 
 
 def _docker_daemon_answers() -> bool:
-    result = subprocess.run(
-        ["docker", "info"],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        timeout=15,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["docker", "info"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # A runtime that cannot answer `docker info` inside 15 s is not up yet.
+        # Letting the timeout escape ended the agent with a traceback instead of
+        # retrying the probe (2026-12-15), so it counts as "no answer".
+        return False
     return result.returncode == 0
 
 
@@ -192,6 +228,29 @@ def _ensure_docker_runtime() -> bool:
     return False
 
 
+def _run_up_streaming() -> int:
+    """Converge the stack, echoing every line of `cove up` with a timestamp.
+
+    `cove up` is long and chatty (Ansible output), so its stdout and stderr are
+    merged and read line by line; each line is stamped as it arrives, which is
+    what makes `cove-serve.log` placeable in time. Returns the exit status.
+    """
+    proc = subprocess.Popen(
+        [_cove_bin(), "up", "--no-provision", "--non-interactive"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    for line in proc.stdout or []:
+        text = line.rstrip("\n")
+        if text.strip():
+            _log(text)
+        else:
+            click.echo()
+    return proc.wait()
+
+
 @serve.command("run", hidden=True)
 def serve_run() -> None:
     """The login agent payload: ensure the runtime, converge, unseal.
@@ -199,27 +258,43 @@ def serve_run() -> None:
     Hidden: this is what the LaunchAgent invokes (`cove serve run`), not an
     operator command. Bounded and non-interactive by construction.
     """
+    _log("Login autostart starting (Docker runtime, then converge).")
     if not _ensure_docker_runtime():
-        raise click.ClickException(
-            "No Docker daemon answered; cannot autostart the stack. Start the "
-            "engine (Docker Desktop, OrbStack, or `colima start`) and run "
-            "`cove serve run` again."
-        )
-
-    result = subprocess.run(
-        [_cove_bin(), "up", "--no-provision", "--non-interactive"],
-        stdin=subprocess.DEVNULL,
-        check=False,
-    )
-    up_ok = result.returncode == 0
-    if not up_ok:
-        click.echo(
-            f"WARNING: `cove up` exited {result.returncode}; the stack may be "
-            "incomplete. Check `cove status`.",
+        _log(
+            "WARNING: No Docker daemon answered; cannot autostart the stack. "
+            "Start the engine (Docker Desktop, OrbStack, or `colima start`) "
+            "and run `cove serve run` again.",
             err=True,
         )
-
-    unsealed_ok = unseal_or_warn(context="Vault")
-    if not (up_ok and unsealed_ok):
         raise SystemExit(1)
-    click.echo("Login autostart complete: stack converged, Vault unsealed.")
+
+    up_ok = False
+    unsealed_ok = False
+    for attempt in range(1, UP_ATTEMPTS + 1):
+        _log(
+            f"Converging (attempt {attempt}/{UP_ATTEMPTS}): "
+            "`cove up --no-provision --non-interactive`"
+        )
+        rc = _run_up_streaming()
+        up_ok = rc == 0
+        if not up_ok:
+            _log(
+                f"WARNING: `cove up` exited {rc}; the stack may be incomplete. "
+                "Check `cove status`.",
+                err=True,
+            )
+        unsealed_ok = unseal_or_warn(context="Vault")
+        if up_ok and unsealed_ok:
+            break
+        if attempt < UP_ATTEMPTS:
+            delay = UP_RETRY_DELAY_SECONDS[attempt - 1]
+            _log(
+                f"Retrying in {delay}s: this agent gets one run per login, and "
+                "the failures it meets are boot races that a second attempt clears."
+            )
+            time.sleep(delay)
+
+    if not (up_ok and unsealed_ok):
+        _log("Login autostart FAILED: see the warnings above.", err=True)
+        raise SystemExit(1)
+    _log("Login autostart complete: stack converged, Vault unsealed.")

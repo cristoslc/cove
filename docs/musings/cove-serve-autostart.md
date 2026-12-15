@@ -193,6 +193,42 @@ rejects it, and silently leaves the job loaded. `cove serve stop` and
 plist file, so a half-failed registration cannot make stop claim "not
 installed" while the agent is running.
 
+## Addendum (2026-12-15): a boot race cost a login, so the payload retries and the log has timestamps
+
+The 2026-12-15 hard reboot exposed three gaps in this design at once. The
+forge's HTTPS front was dead for 7 h 30 m and no monitor saw it; the incident
+record is
+`~/.agents/state/incidents/20261215-0036-forge-https-dead-7h30m-after-hard-reboot.md`.
+
+- **`docker ps` at login was fatal.** OrbStack answered `docker info` and then
+  took longer than 15 s to answer `docker ps`. That probe lives in
+  `_detect_running_optional_profiles`, and its `TimeoutExpired` propagated out
+  of `cove up`: the converge never ran, Vault was never unsealed, and the agent
+  exited 1. Section 3d above said "bounded retries only for transient
+  conditions", and a runtime that is still booting is exactly that; the code
+  simply had none. `docker ps` is now retried four times with 2/4/8 s backoff.
+  When every attempt fails, the callers proceed with an empty list **and a
+  WARNING that names what is skipped**, because aborting the converge is worse
+  than converging without the optional-profile reconciliation and a cold
+  `docker` install must still fail loud (it does: `FileNotFoundError` is not
+  retried).
+- **One invocation, no retry.** `RunAtLoad` with no `KeepAlive` means the agent
+  gets one chance per login. `KeepAlive` was reconsidered and still rejected:
+  it retries forever at launchd's throttle, so a permanently broken stack spins,
+  and none of that is testable. The payload now runs at most three converge
+  attempts with 30 s and 90 s waits, then exits 1 with `Login autostart FAILED`.
+  A boot race clears on the second attempt; a real breakage ends after ~2
+  minutes instead of never ending.
+- **The log could not be placed in time.** launchd appends stdout and stderr
+  verbatim, so `cove-serve.log` had no timestamps: the failure block could only
+  be bounded by `last reboot` (00:36) and the file's mtime (07:27), and
+  reconstructing the window took six reads. Every line the payload writes is
+  now stamped with local ISO 8601, and `cove up`'s output is read through a
+  pipe and stamped line by line on the way into the log. That is a deliberate
+  amendment to 3d's "routine success is silent": a successful run now writes a
+  handful of short timestamped lines, which is what makes the next failure
+  cheap to read.
+
 ## Related
 
 - `2026-09-26-cove-update-command.md` — the launchd pattern this reuses (`app.cove.update`, plist, log, `--off`), and the "the opt-in is the approval" contract.
