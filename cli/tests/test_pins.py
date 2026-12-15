@@ -178,3 +178,26 @@ def test_every_image_pin_has_a_cyclonedx_snapshot():
         f"image pins with no sbom/<name>.cdx.json: {missing}. Build or pull the "
         "image, run `bash scripts/sbom.sh <name>`, and commit the snapshot."
     )
+
+
+def test_every_snapshot_was_generated_from_the_pinned_ref():
+    """A BOM describing the previous tag looks current and is not, which is worse
+    than none. Found 2026-12-15: `vault.cdx.json` still described Vault 1.20
+    through the whole OpenBao 2.7.2 migration, and `forgejo.cdx.json` described
+    tag `15` while the pin had moved to `15.0.11`. Trivy records the exact input
+    reference it scanned, so the pin and the BOM can be compared verbatim."""
+    pins = {pin.name: pin for pin in all_pins(REPO_ROOT / "compose") if pin.kind == "image"}
+    stale = []
+    for name, pin in pins.items():
+        path = REPO_ROOT / "sbom" / f"{name}.cdx.json"
+        if not path.exists():
+            continue  # the missing-snapshot test owns that failure
+        component = (json.loads(path.read_text()).get("metadata") or {}).get("component") or {}
+        if component.get("name") != pin.ref:
+            stale.append({"component": name, "sbom": component.get("name"), "pin": pin.ref})
+
+    assert not stale, (
+        f"SBOMs generated from a reference that is no longer pinned: {stale}. "
+        "Re-run `bash scripts/sbom.sh <name>` after a pin bump; the release "
+        "attaches these files as the bill of materials for that image."
+    )
