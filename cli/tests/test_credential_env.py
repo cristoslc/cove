@@ -372,6 +372,11 @@ class TestComposeSubprocessBoundary:
         """The bringup playbook reads env, so the Popen env must be scrubbed."""
         home = tmp_path / "home"
         home.mkdir()
+        # `cove up` records the 1Password vault name and the expected-state
+        # file under Path.home(), and writes its bringup log under
+        # ~/.local/share/cove/logs. Without this redirect the test overwrites
+        # the operator's real op-vault with the suite's forced "Private".
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
         compose_dir = tmp_path / "compose"
         compose_dir.mkdir()
         (compose_dir / "inventory.yml").write_text("all:\n  hosts: {}\n")
