@@ -183,7 +183,10 @@ def _is_generated_compose_file(rel: str) -> bool:
     presence in the deployed dir is runtime state, not a pin change.
     Also `.env*` at the compose root: the override surface and the example
     documenting it (.env.example can be missing from wheels' dotfile
-    packaging without affecting any pin)."""
+    packaging without affecting any pin). `.version` is the extraction
+    content-hash marker written into the deployed dir by stateless extraction
+    and never shipped in the wheel; its presence is install state, not a pin
+    change."""
     return (
         rel == "nginx/default.conf"
         # Rendered 0600 edge credentials (client token + backend key); the
@@ -193,6 +196,7 @@ def _is_generated_compose_file(rel: str) -> bool:
         or (rel.startswith("seeds/") and rel.endswith(".yaml"))
         or rel == ".env"
         or rel == ".env.example"
+        or rel == ".version"
     )
 
 
