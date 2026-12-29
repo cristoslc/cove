@@ -644,6 +644,30 @@ class TestConvergeGating:
         )
 
 
+    def test_version_marker_does_not_trip_pending(self, deployed_compose, monkeypatch):
+        """Extraction writes `.version` (the bundled content hash) into the
+        deployed compose dir; the wheel never ships it. It is install state,
+        not a pin change, and must not force a converge on every update."""
+        import cove.update as upd
+
+        (deployed_compose / ".version").write_text("a" * 64 + "\n")
+        calls = []
+        fake_run = _fake_run_with_stack(stack_running=True)
+        monkeypatch.setattr(upd.subprocess, "run", fake_run)
+        monkeypatch.setattr(upd, "__version__", "0.9.0")
+
+        def recording(cmd, **kw):
+            cmd = [str(c) for c in cmd]
+            calls.append(cmd)
+            return fake_run(cmd, **kw)
+
+        monkeypatch.setattr(upd.subprocess, "run", recording)
+        result = CliRunner().invoke(upd.update, ["--quiet"])
+        assert result.exit_code == 0, result.output
+        assert installed_or_up_calls(calls) == [], (
+            ".version is the extraction marker, not a pin change"
+        )
+
     def test_env_example_does_not_trip_pending(self, deployed_compose, monkeypatch):
         """.env.example documents the override surface; the wheel may not ship
         it (dotfile packaging), and it changes no pins — it must not read as
