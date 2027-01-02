@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.15.21 (2027-01-01)
+
 ### Fixed
 - **`cove update` stops forcing a converge for the `.version` extraction marker** — every deployed compose dir carries `.version`, the content hash written by stateless extraction and absent from the wheel; `update._is_generated_compose_file` did not exclude it, so `_convergence_pending` was always true and `cove update` ran a full `cove up` on every firing even when no pin changed. `.version` is now treated as install state alongside `.env` and the rendered runtime files, and a regression test pins the converged no-op.
 - **The `cove up` environment-scrubbing test no longer overwrites the operator's recorded 1Password vault** — the test called `cove.cli.up.callback` while only `Path.cwd` was redirected, so `record_install_vault()`, the expected-state file, and the bringup log all landed in the real home; because the suite forces `COVE_OP_VAULT=Private`, it replaced `~/.config/cove/op-vault` with `Private` and the next `cove update` failed on `op://Private/MinIO ...`. The test now points `Path.home` at its sandbox home.
